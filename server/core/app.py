@@ -24,6 +24,24 @@ DISK_FLUSH_S = env_float("QE_DISK_FLUSH_S", 600.0)  # Flash-Next --disk-cache: h
 
 def build_app(gen: Generator, args):
     app = FastAPI()
+
+    # Optional API key auth: set QE_API_KEY to require
+    # "Authorization: Bearer <key>" on every endpoint except /health.
+    _api_key = os.environ.get("QE_API_KEY", "")
+    if _api_key:
+        import secrets as _secrets
+        from fastapi.responses import JSONResponse as _JSONResponse
+
+        @app.middleware("http")
+        async def _require_api_key(request, call_next):
+            if request.url.path != "/health":
+                auth = request.headers.get("authorization", "")
+                if not _secrets.compare_digest(auth, f"Bearer {_api_key}"):
+                    return _JSONResponse(status_code=401, content={
+                        "error": {"type": "authentication_error",
+                                  "message": "missing or wrong API key"}})
+            return await call_next(request)
+
     model_name = args.served_name
     gen.steer = gen.engine.steer_info()  # activation steering vectors loaded by the engine (server/steering.py)
 
