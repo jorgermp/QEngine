@@ -14,15 +14,16 @@
 #else
 #define M5_KVFN inline
 #endif
-// Cards of the tensor parallel split: 3, or 2 in a build with -DM5_NG=2 (its own library, build_mistral5_2; AGENTS.md "2 cards")
+// Cards of the tensor parallel split: 3, or 2 in a build with -DM5_NG=2 (its own library, build_mistral5_2), or 4 with -DM5_NG=4 (build_mistral5_4);
+// AGENTS.md "2 cards"; the 4-card build (experimental): what is not ported there is refused by name (capi.cpp, step.cuh, main.cpp)
 #ifndef M5_NG
 #define M5_NG 3
 #endif
 namespace m5 {
 constexpr int NG = M5_NG;
-static_assert(NG == 2 || NG == 3, "M5_NG: 2 or 3 cards");
+static_assert(NG == 2 || NG == 3 || NG == 4, "M5_NG: 2, 3 or 4 cards");
 constexpr int KVBL = 32, KVRND = KVBL * NG;               // rows of a block, of a round over the cards
-M5_KVHD int kv_turn(int card) { return card ? NG - card : 0; }                      // cards 0, 2, 1 take turns 0, 1, 2 (2 cards: 0, 1)
+M5_KVHD int kv_turn(int card) { return card ? NG - card : 0; }                      // cards 0, 2, 1 take turns 0, 1, 2 (2 cards: 0, 1; 4 cards: 0, 3, 2, 1: card 1 comes last here too)
 M5_KVHD int kv_turn_of(int pos) { return pos / KVBL % NG; }                         // the turn that holds a position
 M5_KVHD int kv_place(int pos) { return pos / KVRND * KVBL + pos % KVBL; }           // its row there
 M5_KVHD int kv_pos(int turn, int row) { return (row / KVBL * NG + turn) * KVBL + row % KVBL; }   // and back
@@ -43,7 +44,7 @@ struct Pages {
 // over the page. What the equal split promises holds here too: blocks of 32 rows, side by side on their card, places that grow with the positions; and a page holds whole blocks on every
 // card, so its number is the same on all of them, only its bytes differ. The equal split does not read these tables on the cards (kernels: SP 1, uneven: SP 2); on the host the
 // functions of a map with `even` are the ones above. Plain data: a copy lies in the constant memory of every card (kernels.cuh g_kvm)
-constexpr int KVBP = KVPG / KVBL;                         // blocks of a page: 96, 64 with 2 cards
+constexpr int KVBP = KVPG / KVBL;                         // blocks of a page: 96, 64 with 2 cards, 128 with 4
 struct KvMap {
     int h[NG], own, even;                                 // blocks of a page by turn; rows of a page on the card that has this copy (cards only)
     unsigned char turn[KVBP], cum[NG][KVBP], blk[NG][KVBP];   // turn of a block; blocks of a turn before it; the i-th block of a turn
@@ -106,6 +107,7 @@ inline bool kv_split_arg(const char* s, int& mode, int (&h)[NG]) {
     mode = 1;
     return true;
 }
-// A recurrent state takes SPG pages, each with SLY of its layers
-constexpr int SPG = NG == 3 ? 4 : 7, SLY = NG == 3 ? 8 : 5;   // 2 cards: a layer of 12 heads is 0.93 MB, 8 of them do not fit a page of 5.4 MB
+// A recurrent state takes SPG pages, each with SLY of its layers. 2 cards: a layer of 12 heads is 0.93 MB, 8 of them do not fit a page of 5.4 MB
+// (7 x 5). 3 and 4 cards: 8 layers of 8 and 6 heads (0.62 and 0.47 MB) into a page of 7.7 and 5.8 MB (9 layers of K/V); 4 x 8 = 32, the GDP blocks
+constexpr int SPG = NG == 2 ? 7 : 4, SLY = NG == 2 ? 5 : 8;
 }  // namespace m5

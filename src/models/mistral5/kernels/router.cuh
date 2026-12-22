@@ -24,7 +24,11 @@ template <bool HALF = false, int POOL = 6320> struct Gather {   // HALF: the lat
             ex_send(p.e, row, GW, w, tag, a[q][0], a[q][1], a[q][2]);
         }
         PMARK(pr, 2);
+#if M5_NG == 4
+        uint4 in[2][3];
+#else
         uint4 in[2][2];
+#endif
         if (HALF) {                                      // all polls in flight together
             const char* rd = p.e.rd + row * RBT + (size_t)p.e.slot * NG * GW * 16 + t * 16;
             auto ok = [&](const uint4& z) { return z.w == tag; };
@@ -34,6 +38,11 @@ template <bool HALF = false, int POOL = 6320> struct Gather {   // HALF: the lat
             if (two) in[1][0] = ldw(p0 + T * 16), in[1][1] = ldw(p1 + T * 16);
             if (t < GW) poll2(in[0][0], in[0][1], p0, p1, ok);
             if (two && !(ok(in[1][0]) && ok(in[1][1]))) poll2(in[1][0], in[1][1], p0 + T * 16, p1 + T * 16, ok);
+#elif M5_NG == 4
+            const char *p0 = rd + peer(p.e.rank, 0) * GW * 16, *p1 = rd + peer(p.e.rank, 1) * GW * 16, *p2 = rd + peer(p.e.rank, 2) * GW * 16;
+            if (two) in[1][0] = ldw(p0 + T * 16), in[1][1] = ldw(p1 + T * 16), in[1][2] = ldw(p2 + T * 16);
+            if (t < GW) poll3(in[0][0], in[0][1], in[0][2], p0, p1, p2, ok);
+            if (two && !(ok(in[1][0]) && ok(in[1][1]) && ok(in[1][2]))) poll3(in[1][0], in[1][1], in[1][2], p0 + T * 16, p1 + T * 16, p2 + T * 16, ok);
 #else
             const char* p0 = rd + peer(p.e.rank, 0) * GW * 16;
             if (two) in[1][0] = ldw(p0 + T * 16);
@@ -47,13 +56,21 @@ template <bool HALF = false, int POOL = 6320> struct Gather {   // HALF: the lat
 #pragma unroll
             for (int g = 0; g < NG; g++) {
                 float3 v = make_float3(a[q][0], a[q][1], a[q][2]);
+#if M5_NG == 4
+                if (HALF && g != p.e.rank) { const uint4 z = in[q][g - (g > p.e.rank)]; v = make_float3(__uint_as_float(z.x), __uint_as_float(z.y), __uint_as_float(z.z)); }
+#else
                 if (HALF && g != p.e.rank) { const uint4 z = in[q][g == peer(p.e.rank, 0) ? 0 : 1]; v = make_float3(__uint_as_float(z.x), __uint_as_float(z.y), __uint_as_float(z.z)); }
+#endif
                 else if (g != p.e.rank) v = ex_recv(p.e, row, GW, w, tag, g);
                 PMARK(pr, 3 + g);
                 const float f[3] = {v.x, v.y, v.z};
 #pragma unroll
                 for (int j = 0; j < 3; j++) {
-#if M5_NG == 3
+#if M5_NG == 4
+                    const int r = 3 * w + j;                             // rank g: 128 router rows beside 192 latents (cards.h)
+                    if (r < RTRW) sc[g * RTRW + r] = f[j];
+                    else if (r < RTRW + LATR_C) { const int o = g * LATR_C + r - RTRW;
+#elif M5_NG == 3
                     const int r = 3 * w + j, nr = g == 2 ? 168 : 172;   // rank g: nr router rows, 256 latents
                     if (r < nr) sc[g * 172 + r] = f[j];
                     else if (r < nr + 256) { const int o = g * 256 + r - nr;
@@ -62,7 +79,7 @@ template <bool HALF = false, int POOL = 6320> struct Gather {   // HALF: the lat
                     if (r < nr) sc[g * 256 + r] = f[j];
                     else if (r < nr + LATR_C) { const int o = g * LATR_C + r - nr;
 #endif
-                    p.lat[row * LAT + (HALF ? frag32(o) : o)] = HALF ? (bf16)h16(lo(f2b(f[j]))) : f2b(f[j]); }
+                        p.lat[row * LAT + (HALF ? frag32(o) : o)] = HALF ? (bf16)h16(lo(f2b(f[j]))) : f2b(f[j]); }
                 }
             }
         }

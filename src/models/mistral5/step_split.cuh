@@ -2,8 +2,8 @@
 // Kernels and the order of the exchanges: kernels/attention_split.cuh. Which card holds what: kv_split.h. The prefill puts the rows of all cards together (prefill.cuh, Pieces).
 // cap (a context bucket) counts positions; KvMap::most(cap) is the most rows of it that a card holds: kv_held(0, cap) with the equal split.
 static int split_scan(const Card& c, int cap) { return c.km->even ? kv_held(0, cap) : c.held(cap); }   // rows that a launch for `cap` positions has scan blocks for
-static int split_words(const Card& c, int cap) {           // words of scores that the peers send for a row at most
-    if (c.km->even) return cap / 4;
+static int split_words(const Card& c, int cap) {           // words of scores that the peers send for a row at most (a bound of the blocks of ScIn, which strides over them all)
+    if (c.km->even) return NG == 4 ? cap * 3 / 8 : cap / 4;   // 3 peers' words (9 cap / 8) for the blocks of 2 peers' (3 cap / 4): the same rounds per thread
     int n = 0;
     for (int t = 0; t < NG; t++) if (t != c.turn) n += (c.km->held(t, cap) + 7) / 8 * 3;
     return n;

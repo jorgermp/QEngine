@@ -55,6 +55,14 @@ static void shares() {
         chk(kv_split_arg("45,7,44", mode, h) && h[kv_turn(0)] == 45 && h[kv_turn(1)] == 7 && h[kv_turn(2)] == 44, "blocks as they are given");
         for (const char* s : {"", "4,1", "4,1,4,1", "4,0,4", "a,b,c", "4,-1,4", "4,1,4x", "4,nan,4"}) chk(!kv_split_arg(s, mode, h), s);
     }
+    if constexpr (NG == 4) {                              // four cards (build_mistral5_4; the engine takes only the equal split, capi.cpp): the shares still add up
+        int sum = 0;
+        chk(kv_split_arg("4,1,4,1", mode, h) && mode == 1, "4,1,4,1");
+        for (int t = 0; t < NG; t++) sum += h[t];
+        chk(sum == KVBP && h[kv_turn(0)] == 51 && h[kv_turn(2)] == 51 && h[kv_turn(1)] == 13 && h[kv_turn(3)] == 13, "4,1,4,1 over the 128 blocks of a page: 51, 13, 51, 13 (card 1, the desktop, among the least)");
+        chk(kv_split_arg("1,1,1,1", mode, h) && kv_map(h).even, "1,1,1,1 is the equal split");
+        for (const char* s : {"", "4,1,4", "4,1,4,1,1", "4,0,4,1", "a,b,c,d", "4,1,4,x"}) chk(!kv_split_arg(s, mode, h), s);
+    }
     chk(kv_split_arg("auto", mode, h) && mode == -1 && kv_split_arg("equal", mode, h) && mode == 0, "auto, equal");
 }
 
@@ -165,8 +173,10 @@ int main() {
     std::vector<KvMap> v{kv_even()};
 #if M5_NG == 3
     for (std::array<double, NG> s : {std::array<double, NG>{4, 1, 4}, {45, 7, 44}, {1, 1, 94}, {94, 1, 1}, {39, 7, 50}, {3, 2, 3}, {2, 3, 1}}) v.push_back(by_card(s));
-#else
+#elif M5_NG == 2
     for (std::array<double, NG> s : {std::array<double, NG>{4, 1}, {1, 63}, {33, 31}}) v.push_back(by_card(s));
+#else
+    puts("  4 cards: the engine takes the equal split only (M5_KV=ram and M5_KV_SPLIT with shares are refused: capi.cpp, step.cuh); the maps of every uneven split are checked all the same");
 #endif
     for (auto& m : v) layout(m), archive(m);
     KvRoom::each([](const int (&h)[NG]) { const KvMap m = kv_map(h); for (int t = 0; t < NG; t++) { chk(m.held(t, KVPG) == m.pr(t), "every split: a page"); for (int i = 0; i < m.pr(t); i += KVBL) chk(m.turn_of(m.pos(t, i)) == t && m.place(m.pos(t, i)) == i, "every split: there and back"); } });

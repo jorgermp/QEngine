@@ -76,7 +76,7 @@ constexpr int RS = 3088, SSS = 128, ISS = 16;
 static unsigned __cvta_generic_to_shared(const void*) { return 0; }
 static unsigned __shfl_xor_sync(unsigned, unsigned v, int) { return v; }
 static uint2 make_uint2(unsigned x, unsigned y) { return {x, y}; }
-constexpr int LATR_C = LAT / 3;                          // as in moe.cuh
+// LATR_C (the latent columns of a card): cards.h, through engine.h
 #include "models/mistral5/kernels/prefill_gemm.cuh"
 #include "models/mistral5/kernels/prefill_gemm8.cuh"
 static long bad = 0, ok = 0;

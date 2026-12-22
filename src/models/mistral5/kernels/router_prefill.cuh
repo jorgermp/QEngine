@@ -26,6 +26,22 @@ __global__ void k_pf_route(const __grid_constant__ PfRouteP p) {   // a warp per
     } else
 #pragma unroll
         for (int g = 0; g < NG; g++) ((uint4*)(p.lat + (size_t)n * LAT + g * LATR_C))[lane] = z[g];
+#elif M5_NG == 4
+    // 4 cards: 192 latents (24 words of 8) per card; a lane takes words s = lane + 32 j of the row (96 in all), card s / 24
+    uint4 z[3];
+#pragma unroll
+    for (int j = 0; j < 3; j++) { const int s = lane + 32 * j; z[j] = ((const uint4*)(p.z[s / 24] + (size_t)n * LATR_C))[s % 24]; }
+    if (p.lat8) {
+        float m = 0.f;
+#pragma unroll
+        for (int j = 0; j < 3; j++) m = fmaxf(m, fmaxf(fmaxf(amax2(z[j].x), amax2(z[j].y)), fmaxf(amax2(z[j].z), amax2(z[j].w))));
+        m = fmaxf(wmax(m), 1e-30f);
+        if (lane == 0) p.ls[n] = m / 127.f;
+#pragma unroll
+        for (int j = 0; j < 3; j++) { const int s = lane + 32 * j; *(uint2*)(p.lat8 + (size_t)n * LAT + (s >> 3) * 64 + (s & 3) * 16 + ((s >> 2) & 1) * 8) = x8_pack(z[j], 127.f / m); }
+    } else
+#pragma unroll
+        for (int j = 0; j < 3; j++) ((uint4*)(p.lat + (size_t)n * LAT))[lane + 32 * j] = z[j];
 #else
     // 2 cards: 384 latents (48 words of 8) per card; a lane takes words s = lane + 32 j of the row, card s / 48
     uint4 z[3];
@@ -47,7 +63,10 @@ __global__ void k_pf_route(const __grid_constant__ PfRouteP p) {   // a warp per
     unsigned k[16];
 #pragma unroll
     for (int i = 0; i < 16; i++) {
-#if M5_NG == 3
+#if M5_NG == 4
+        const int e = i * 32 + lane, g = e / RTRW;                     // 128 router rows on every card (cards.h)
+        sc[i] = p.y[g][(size_t)n * RTRW + e - g * RTRW];
+#elif M5_NG == 3
         const int e = i * 32 + lane, g = e < 172 ? 0 : e < 344 ? 1 : 2, nr = g == 2 ? 168 : 172;
         sc[i] = p.y[g][(size_t)n * nr + e - g * 172];
 #else
@@ -105,7 +124,7 @@ __global__ void __launch_bounds__(1024) k_pf_plan(const int* ids, const float* e
 }
 DI float4 load4(const float* p) { return *(const float4*)p; }
 DI float4 load4(const bf16* p) { const uint2 v = *(const uint2*)p; return make_float4(lo(v.x), hi(v.x), lo(v.y), hi(v.y)); }
-// y[card][token][256]: the token's ten rows of w2's output, summed in the order of k, by column owner
+// y[card][token][LATR_C]: the token's ten rows of w2's output, summed in the order of k, by column owner
 template <class E> __global__ void k_pf_sum10(const E* o, const int* inv, int T, float* y) {
     const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= (size_t)T * (LAT / 4)) return;
@@ -118,6 +137,8 @@ template <class E> __global__ void k_pf_sum10(const E* o, const int* inv, int T,
     }
 #if M5_NG == 3
     ((float4*)(y + ((size_t)(c >> 6) * T + n) * LATR_C))[c & 63] = s;
+#elif M5_NG == 4
+    ((float4*)(y + ((size_t)(c / 48) * T + n) * LATR_C))[c % 48] = s;   // 48 words of a 192-row
 #else
     ((float4*)(y + ((size_t)(c / 96) * T + n) * LATR_C))[c % 96] = s;
 #endif

@@ -97,6 +97,8 @@ struct STop {                          // one block
         for (int q = 0; q < NG; q++) { g[q] = q == x.rank ? make_float3(L, b, d) : ex_recv(x, row, 1, 0, tag, q); }
 #if M5_NG == 3
         L = fmaxf(fmaxf(g[0].x, g[1].x), g[2].x);
+#elif M5_NG == 4
+        L = fmaxf(fmaxf(fmaxf(g[0].x, g[1].x), g[2].x), g[3].x);
 #else
         L = fmaxf(g[0].x, g[1].x);
 #endif

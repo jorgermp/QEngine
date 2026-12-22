@@ -164,12 +164,13 @@ def resolve_model_args(args):
         setattr(args, k, bool(d[k]) if v is None else bool(v))
     if not args.engine_lib and not env_str("QE_LIB"):
         two = len([x for x in args.devices.split(",") if x.strip()]) == 2 and d.get("lib2")   # Mistral 5 on two cards: its own build
-        lib = os.path.join(ROOT, d["lib2"] if two else d["lib"])
+        four = len([x for x in args.devices.split(",") if x.strip()]) == 4 and d.get("lib4")  # Mistral 5 on four cards: the 4-card build (NG=4, experimental)
+        lib = os.path.join(ROOT, d["lib4"] if four else d["lib2"] if two else d["lib"])
         if not os.path.exists(lib) and prof.family == "inkling":
             sys.exit(f"Inkling engine library not built: {lib} is missing (run OUT={os.path.normpath(os.path.dirname(lib))} "
                      f"{os.path.normpath(os.path.join(ROOT, 'src', 'models', 'inkling', 'build.sh'))})")
         if not os.path.exists(lib) and prof.family == "mistral5":
-            sys.exit(f"Mistral 5 engine library not built: {lib} is missing (run {'NG=2 ' if two else ''}src/models/mistral5/build.sh)")
+            sys.exit(f"Mistral 5 engine library not built: {lib} is missing (run {'NG=2 ' if two else 'NG=4 ' if four else ''}src/models/mistral5/build.sh)")
         if not os.path.exists(lib) and prof.family == "gptoss":
             # [gptoss-rel1-lib] the 27B library cannot run this model: stop with the reason instead of a later failure
             sys.exit(f"gpt-oss engine library not built: {lib} is missing (run src/models/gptoss/build.sh)")

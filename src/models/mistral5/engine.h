@@ -1,7 +1,9 @@
-// Mistral 5 Nano 95B-A7B on 3 cards (2 with -DM5_NG=2): model constants and the engine API used by main.cpp. Layout and rules: AGENTS.md.
+// Mistral 5 Nano 95B-A7B on 3 cards (2 with -DM5_NG=2, 4 with -DM5_NG=4): model constants and the engine API used by main.cpp. Layout and rules: AGENTS.md.
 #pragma once
 #include <algorithm>
 #include <cstddef>
+#include <cstring>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <stdexcept>
@@ -9,6 +11,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "../../common/load_safetensors.h"   // before namespace m5 (load_pre.h uses the shared loader inside it)
 #include "kv_pool.h"
 
 namespace m5 {
@@ -27,6 +30,9 @@ inline int gather_start(int gather, int ctx, int unit) { return (std::min(std::m
 constexpr int OUTN = 4096;                              // tokens that are kept per row, in host memory
 constexpr size_t out_words(int seqs, int rows) { return (size_t)(rows > seqs ? rows : seqs) * OUTN; }   // the head writes row r of a step at r * OUTN + position % OUTN
 constexpr int MAXR = 32;                                // rows per step the buffers and the control block allow
+
+#include "cards.h"          // what each card holds of the weights (ER, NHQ, RTR, VR), the places that follow from it
+#include "load_pre.h"       // the block pattern (PATTERN, Block, make_blocks) and the checkpoint check before CUDA (model_preflight)
 
 struct Config {
     std::string model = "models/Mistral-5-Nano";
@@ -50,8 +56,8 @@ struct Config {
     // plan and the VRAM give); ram_gib: the same in GiB of host memory
     bool kv_ram = false; long long ram_tokens = 0; double ram_gib = 0; int kv_cache = 32768;
     int kv_uneven = -1, kv_blocks[NG] = {};   // kv_ram on 3 cards: blocks of 32 positions that the cards hold of every page (kv_split.h KvMap): 0 equal; 1 kv_blocks, by turn; -1 uneven where that makes the pool clearly larger (kv_plan.h). kv_split_arg() reads them
-    // routed experts per MoE layer whose slices live in host RAM, read over PCIe (the least routed: moe_heat.h); -1: 3 cards none, 2 cards as many as VRAM needs (M5_COLD_KEEP_GB);
-    // -2: as many as VRAM needs on 3 cards too (the server's fallback when not even a 4,096 context fits beside all experts, capi.cpp)
+    // routed experts per MoE layer whose slices live in host RAM, read over PCIe (the least routed: moe_heat.h); -1: 3 and 4 cards none, 2 cards as many as VRAM needs (M5_COLD_KEEP_GB);
+    // -2: as many as VRAM needs on 3 cards too (the server's fallback when not even a 4,096 context fits beside all experts, capi.cpp; 4 cards: not taken, the pool has to fit)
     int cold = -1;
     bool fp8_act = true;   // the vendor's dynamic FP8 rounding of activations; false: test only
     int chunk = 8192;      // rows of a prefill chunk; 0: no prefill buffers, the prompt goes in token by token

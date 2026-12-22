@@ -2,23 +2,26 @@
 // All query heads share one K/V head, so a card attends with all 16 heads over the rows it holds. A step of a layer:
 //   Scan (attention_indexer.cuh) scores the rows of the card and sends the scores, ScIn takes in the peers' ones: every card has all scores and finds the same 2,048 rows as with a copy.
 //   QAll: the queries of all heads on every card. Own: the selected rows that the card holds. AttnW: softmax sums over them, a partial per 32 rows and group of heads.
-//   MergeS: a block per head joins the partials of the card and sends {sums, normaliser, largest logit} to the card that owns the head; that one joins the three and rounds.
+//   MergeS: a block per head joins the partials of the card and sends {sums, normaliser, largest logit} to the card that owns the head; that one joins the NG and rounds.
 // The sums depend on the selection alone: not on drafts, the rows of the step or the context bucket.
 // Exchanges: heads travel in HXW words of five 24-bit values with an 8-bit tag, as in exchange_ar.cuh; all words of a slot are sent every time, so one slot per kind is enough: before
 // a card sends the next one it has waited for the all-reduce behind this attention, which its peers reach only after reading the slot. A slot of scores is written only
 // up to the row's position, so its words carry a 32-bit tag that never comes back.
-constexpr int HXW = 52, HXH = NG == 3 ? 6 : 8;                         // words of a head: 256 values, normaliser, largest logit in two halves; heads of a card at most
+constexpr int HXW = 52, HXH = NG == 3 ? 6 : NG == 4 ? 4 : 8;               // words of a head: 256 values, normaliser, largest logit in two halves; heads of a card at most
 constexpr u64 HXB = 2 * (NG - 1) * HXH * HXW * 16;              // receive bytes per row of the step: [queries, sums][sender][head][word]
 constexpr int QAS = 16 * 256;                            // queries of all heads
 #if M5_NG == 3
 DI int nhq(int g) { return g ? 5 : 6; }                  // NHQ, NHQ0 on the card
 DI int nhq0(int g) { return g ? 5 * g + 1 : 0; }
+#elif M5_NG == 4
+DI int nhq(int) { return 4; }
+DI int nhq0(int g) { return 4 * g; }
 #else
 DI int nhq(int) { return 8; }
 DI int nhq0(int g) { return 8 * g; }
 #endif
+static_assert(HXH >= NHQ[0] && NHQ0[NG - 1] + NHQ[NG - 1] == 16, "every card's heads fit the exchange; the cards' heads cover the 16 heads side by side");
 
-HD constexpr int from_of(int sender, int at) { return (sender - at + NG) % NG - 1; }      // the place of a sender among the two peers of card `at`
 struct HxP { char* wr[NG]; const char* rd; const unsigned* cnt; int rank, idx; };         // wr: the peers' buffers, at this card's place in them
 DI size_t hx_at(int row, int kind, int from, int head, int w) { return row * HXB + (size_t)(((kind * (NG - 1) + from) * HXH + head) * HXW + w) * 16; }
 DI void put5(void* q, const unsigned (&a)[5], unsigned tag) { stw(q, a[0] | (a[1] << 24), (a[1] >> 8) | (a[2] << 16), (a[2] >> 16) | (a[3] << 8), a[4] | (tag << 24)); }
@@ -39,6 +42,9 @@ struct QAll {                                            // queries [row][YS] of
 #if M5_NG == 3
         uint4 x[2];
         poll2(x[0], x[1], e.rd + hx_at(row, 0, 0, h, w), e.rd + hx_at(row, 0, 1, h, w), [&](const uint4& z) { return (z.w >> 24) == tag; });
+#elif M5_NG == 4
+        uint4 x[3];
+        poll3(x[0], x[1], x[2], e.rd + hx_at(row, 0, 0, h, w), e.rd + hx_at(row, 0, 1, h, w), e.rd + hx_at(row, 0, 2, h, w), [&](const uint4& z) { return (z.w >> 24) == tag; });
 #else
         uint4 x[1];
         poll1(x[0], e.rd + hx_at(row, 0, 0, h, w), [&](const uint4& z) { return (z.w >> 24) == tag; });
@@ -64,13 +70,21 @@ template <int SP = 1> struct ScIn {
         int at = 0, row = r0, a = words(r0, 0), n = a + words(r0, 1);
         for (int i = blk * blockDim.x + threadIdx.x;; i += nblk * blockDim.x) {
             while (row < r0 + nr && i >= at + n) { at += n, row++; if (row < r0 + nr) a = words(row, 0), n = a + words(row, 1); }
+#elif M5_NG == 4
+        int at = 0, row = r0, a = words(r0, 0), b = a + words(r0, 1), n = b + words(r0, 2);   // the three peers' words, one after the other
+        for (int i = blk * blockDim.x + threadIdx.x;; i += nblk * blockDim.x) {
+            while (row < r0 + nr && i >= at + n) { at += n, row++; if (row < r0 + nr) a = words(row, 0), b = a + words(row, 1), n = b + words(row, 2); }
 #else
         int at = 0, row = r0, a = words(r0, 0), n = a;
         for (int i = blk * blockDim.x + threadIdx.x;; i += nblk * blockDim.x) {
             while (row < r0 + nr && i >= at + n) { at += n, row++; if (row < r0 + nr) a = words(row, 0), n = a; }
 #endif
             if (row >= r0 + nr) return;
+#if M5_NG == 4
+            const int ii = i - at, k = ii >= b ? 2 : ii >= a ? 1 : 0, j = ii - (k == 2 ? b : k == 1 ? a : 0), w = j % 3, pos = at_pos<SP>(turn[k], j / 3 * 8) + 3 * w;
+#else
             const int k = i - at >= a, j = i - at - (k ? a : 0), w = j % 3, pos = at_pos<SP>(turn[k], j / 3 * 8) + 3 * w;
+#endif
             const unsigned tag = cnt[row] * 256u + (unsigned)idx + 1u;
             const char* p = rd[k] + row * rstr + (size_t)j * 16;
             const u64 t0 = gtimer();
@@ -253,9 +267,14 @@ template <int SP = 1> struct MergeS {                                          /
         if (t >= 128) return;
         const float4* pt = (const float4*)(p.part + ((size_t)row * 3 + hg) * PTS * 4);
         const int jg = j;
+#elif M5_NG == 4
+        // 4 cards: 4 heads a card, one group: hg is the card that owns head h, j its place there (jg in the group's partials)
+        const int t = threadIdx.x, r = e.rank, h = (nhq0(r) + nhq(r) + blk) & 15, hg = h >> 2, j = h & 3, jg = j, K = (p.rows(row) + 31) / 32, i = t & 63, half = t >> 6;
+        if (t >= 128) return;
+        const float4* pt = (const float4*)(p.part + ((size_t)row * NGRP + (h >> 2)) * PTS * 4);
 #else
         // hg: the card that owns head h, j: its place there; the partials of group h / 4, place jg
-        const int t = threadIdx.x, r = e.rank, h = (nhq0(r) + nhq(r) + blk) & 15, hg = h >> 3, j = h & 7, jg = h & 3, K = (p.rows(row) + 31) / 32, i = t & 63, half = t >> 6;
+        const int t = threadIdx.x, r = e.rank, h = (nhq0(r) + nhq(r) + blk) & 15, hg = h >> 3, j = h & 7, jg = j & 3, K = (p.rows(row) + 31) / 32, i = t & 63, half = t >> 6;
         if (t >= 128) return;
         const float4* pt = (const float4*)(p.part + ((size_t)row * NGRP + (h >> 2)) * PTS * 4);
 #endif
@@ -298,6 +317,9 @@ template <int SP = 1> struct MergeS {                                          /
 #if M5_NG == 3
             uint4 x[2];
             poll2(x[0], x[1], e.rd + hx_at(row, 1, 0, j, t), e.rd + hx_at(row, 1, 1, j, t), [&](const uint4& q) { return (q.w >> 24) == tag; });
+#elif M5_NG == 4
+            uint4 x[3];
+            poll3(x[0], x[1], x[2], e.rd + hx_at(row, 1, 0, j, t), e.rd + hx_at(row, 1, 1, j, t), e.rd + hx_at(row, 1, 2, j, t), [&](const uint4& q) { return (q.w >> 24) == tag; });
 #else
             uint4 x[1];
             poll1(x[0], e.rd + hx_at(row, 1, 0, j, t), [&](const uint4& q) { return (q.w >> 24) == tag; });
@@ -319,6 +341,16 @@ template <int SP = 1> struct MergeS {                                          /
         float o[4], mx = 0.f;
 #pragma unroll
         for (int k = 0; k < 4; k++) o[k] = (own[k] * c0 + u24(in[0][i * 4 + k]) * c1 + u24(in[1][i * 4 + k]) * c2) * nn, mx = fmaxf(mx, fabsf(o[k]));
+#elif M5_NG == 4
+        // the owner's own partial, then the three peers' in the order of from_of (cards.h): the same rounded values and the same order on every card
+        const float m1 = __uint_as_float(in[0][257] << 16 | in[0][258]), m2 = __uint_as_float(in[1][257] << 16 | in[1][258]), m3 = __uint_as_float(in[2][257] << 16 | in[2][258]);
+        const float M = fmaxf(fmaxf(m, m1), fmaxf(m2, m3));
+        const float c0 = expf(fmaxf(m - M, -200.f)), c1 = expf(fmaxf(m1 - M, -200.f)), c2 = expf(fmaxf(m2 - M, -200.f)), c3 = expf(fmaxf(m3 - M, -200.f));
+        const float nn = 1.f / (zs * c0 + u24(in[0][256]) * c1 + u24(in[1][256]) * c2 + u24(in[2][256]) * c3);
+        const float own[4] = {s.x, s.y, s.z, s.w};
+        float o[4], mx = 0.f;
+#pragma unroll
+        for (int k = 0; k < 4; k++) o[k] = (own[k] * c0 + u24(in[0][i * 4 + k]) * c1 + u24(in[1][i * 4 + k]) * c2 + u24(in[2][i * 4 + k]) * c3) * nn, mx = fmaxf(mx, fabsf(o[k]));
 #else
         const float m1 = __uint_as_float(in[0][257] << 16 | in[0][258]), M = fmaxf(m, m1);
         const float c0 = expf(fmaxf(m - M, -200.f)), c1 = expf(fmaxf(m1 - M, -200.f)), nn = 1.f / (zs * c0 + u24(in[0][256]) * c1);

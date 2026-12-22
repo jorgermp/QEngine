@@ -8,6 +8,12 @@ Engine::Impl::Impl(const Config& x) : Impl(x, nullptr) {
     MCHECK(cfg.seqs >= 1 && cfg.rows <= MAXR, "1..%d sequences and rows", MAXR);
     MCHECK(cfg.topk >= 1 && cfg.topk <= KSEL, "topk must be 1..%d", KSEL);
     MCHECK(NG == 3 || cfg.kv_split, "a copy of the K/V cache on every card (--kv copy, M5_KV=copy) needs 3 cards: the attention of a card holds at most 6 heads");
+    if constexpr (NG == 4) {                               // not ported to 4 cards (refused by name): K/V rows in host memory, an uneven split, experts in host memory; the 2-card build keeps them
+        MCHECK(!cfg.kv_ram, "K/V rows in host memory (--kv ram, M5_KV=ram) needs the 3-card build");
+        MCHECK(cfg.kv_uneven != 1, "an uneven split of the positions (M5_KV_SPLIT with shares) needs the 3-card build");
+        MCHECK(cfg.cold == -1, "routed experts in host RAM (--cold, M5_COLD) is not ported to 4 cards: every card holds a quarter of the experts in VRAM");
+    }
+    { std::string why; MCHECK(model_preflight(cfg.model, why, cfg.mtp != 0), "%s", why.c_str()); }   // the checkpoint after the cards, before CUDA (load_pre.h): a missing or wrong tensor is a model error
     link = link_pick(NG, H);
     cudaGetLastError();        // peer access "already enabled" is no error, also not for the next check of this thread
     MCHECK(cfg.ctx <= SEL_NB * 4096, "context of at most %d positions", SEL_NB * 4096);
@@ -285,7 +291,13 @@ u64 Engine::head_rows() const {
 // (index rows of the prefill in fp16, the peers' index rows, the decode steps' scores of 32 rows). Measured with the server's 32 rows and the MTP layer ("Prompts
 // together"); steps of at most 8 rows need 0.35 GiB and 192 B per token less. The rest stays free. The context has to fit the pool once
 int context_that_fits(const Config& c) {
-#if M5_NG == 3
+#if M5_NG == 4
+    // 4 cards: not measured yet, a first guess: the 3-card figures with the weights at 3 / 4 (every card the same share); per token 1,485 B of the pool's pages (1,024 rows of 9
+    // layers per card in a page of 4,096 positions, computed) and 627 that grow with Config::ctx (256 index rows in fp16, 99 the three peers' index rows, 128 + 144 scores of 32
+    // rows: computed from the 3-card numbers). K/V in host RAM and M5_COLD=-2 are not taken on 4 cards. The pool has to fit once (pool_init): too large a guess is an error there
+    const double FIX[2][NG] = {{14.6, 14.6, 14.6, 14.6}, {15.1, 15.1, 15.1, 15.1}};
+    const double ROWS = c.rows > 8 ? 0. : 0.35, TOK = 2.063 - (c.rows > 8 ? 0. : 0.19);
+#elif M5_NG == 3
     const double FIX[2][NG] = {{18.73, 18.72, 18.35}, {19.20, 19.19, 18.82}};
     const double ROWS = c.rows > 8 ? 0. : 0.35, TOK = (c.kv_ram ? 1.016 : c.kv_split ? 2.527 : 6.35) - (c.rows > 8 ? 0. : 0.19);   // GiB; KiB per token (K/V in host RAM: 632 + 396 index + 12 map, computed)
     if (c.cold == -2) {   // experts in host RAM as far as VRAM is short (capi.cpp's fallback): they leave M5_COLD_KEEP_GB free beside pool_spare, as on 2 cards (0.68 GiB of buffers measured there)

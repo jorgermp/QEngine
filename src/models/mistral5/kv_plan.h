@@ -50,7 +50,8 @@ struct KvRoom {                        // what a card has for the pool and all t
     template <class F> static void each(const F& f) {      // every split with a block for each card
         int h[NG];
         if constexpr (NG == 2) { for (h[0] = 1; h[0] < KVBP; h[0]++) h[1] = KVBP - h[0], f(h); }
-        else for (h[0] = 1; h[0] < KVBP - 1; h[0]++) for (h[1] = 1; h[0] + h[1] < KVBP; h[1]++) h[2] = KVBP - h[0] - h[1], f(h);
+        else if constexpr (NG == 3) for (h[0] = 1; h[0] < KVBP - 1; h[0]++) for (h[1] = 1; h[0] + h[1] < KVBP; h[1]++) h[2] = KVBP - h[0] - h[1], f(h);
+        else for (h[0] = 1; h[0] < KVBP - 2; h[0]++) for (h[1] = 1; h[0] + h[1] < KVBP - 1; h[1]++) for (h[2] = 1; h[0] + h[1] + h[2] < KVBP; h[2]++) h[3] = KVBP - h[0] - h[1] - h[2], f(h);   // 4 cards: for the units; the engine takes the equal split there (capi.cpp, step.cuh)
     }
 };
 constexpr double KV_UNEVEN_GAIN = 1.25;   // M5_KV_SPLIT=auto leaves the equal split for a pool at least so many times as large

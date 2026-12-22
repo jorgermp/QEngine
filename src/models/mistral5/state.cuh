@@ -1,30 +1,6 @@
 // Host state: one Card per GPU (weights, per-row state, work vectors, captured steps). Piece of engine.cu.
 
-// hybrid_layer_pattern: M GDP mixer, * sparse MQA mixer, - dense FFN, E MoE. A block is a mixer and the FFN after it.
-static const char* const PATTERN = "M-M-M*EMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEM*EMEM-M-";
-struct Block { int L; bool mqa; char ffn; int F; };   // tensor index of the mixer, 'E' / '-' / 0, tensor index of the FFN
-static std::vector<Block> make_blocks() {             // MoE tensors sit under the index of their mixer, dense ones under their own
-    std::vector<Block> b;
-    for (int i = 0; PATTERN[i]; i++) {
-        const char c = PATTERN[i];
-        if (c == 'M' || c == '*') b.push_back({i, c == '*', 0, -1});
-        else b.back().ffn = c, b.back().F = c == '-' ? i : b.back().L;
-    }
-    return b;
-}
-// the split over the cards
-#if M5_NG == 3
-constexpr int ER[NG] = {1376, 1376, 1344}, ER0[NG] = {0, 1376, 2752};     // intermediate rows of the experts and shared experts
-constexpr int NHQ[NG] = {6, 5, 5}, NHQ0[NG] = {0, 6, 11};                 // MQA query heads
-constexpr int RTR[NG] = {172, 172, 168}, RTR0[NG] = {0, 172, 344}, LATR = 256;   // router rows, the first of a card; latent down rows, latent up columns
-constexpr int VR[NG] = {87380, 87380, 87384}, VR0[NG] = {0, 87380, 174760};
-#else
-constexpr int ER[NG] = {2048, 2048}, ER0[NG] = {0, 2048};
-constexpr int NHQ[NG] = {8, 8}, NHQ0[NG] = {0, 8};
-constexpr int RTR[NG] = {256, 256}, RTR0[NG] = {0, 256}, LATR = 384;
-constexpr int VR[NG] = {131072, 131072}, VR0[NG] = {0, 131072};
-#endif
-constexpr int EPC = (ER[0] + 31) / 32;                                     // pieces of 32 expert rows
+// The block pattern (PATTERN, Block, make_blocks) and what each card holds of the weights (ER, NHQ, RTR, VR, EPC): load_pre.h and cards.h, through engine.h
 
 struct Mat {   // a weight matrix on a card
     char* p = nullptr;

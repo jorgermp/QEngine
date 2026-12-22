@@ -95,6 +95,10 @@ int Engine::Impl::host_pick(int at, int pos, const Sampling& s, const unsigned* 
     if (adj.on()) adj.each([&](int id, float x) { const int g = id < VR0[1] ? 0 : id < VR0[2] ? 1 : 2; float* q = hdots[g] + (id - VR0[g]); was.push_back({q, *q}), *q += x / f; });
     const float *a = hdots[0], *b = hdots[1] - VR0[1], *d = hdots[2] - VR0[2];
     auto x = [=](int i) { return i < VR0[1] ? a[i] : i < VR0[2] ? b[i] : d[i]; };
+#elif M5_NG == 4
+    if (adj.on()) adj.each([&](int id, float x) { const int g = card_of(id); float* q = hdots[g] + (id - VR0[g]); was.push_back({q, *q}), *q += x / f; });   // four ranges of 65,536 (cards.h)
+    const float *a = hdots[0], *b = hdots[1] - VR0[1], *d = hdots[2] - VR0[2], *e = hdots[3] - VR0[3];
+    auto x = [=](int i) { return i < VR0[1] ? a[i] : i < VR0[2] ? b[i] : i < VR0[3] ? d[i] : e[i]; };
 #else
     if (adj.on()) adj.each([&](int id, float x) { const int g = id < VR0[1] ? 0 : 1; float* q = hdots[g] + (id - VR0[g]); was.push_back({q, *q}), *q += x / f; });
     const float *a = hdots[0], *b = hdots[1] - VR0[1];

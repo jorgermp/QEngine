@@ -39,7 +39,7 @@ struct PfCard {                                          // row-indexed buffers 
     char* rows = nullptr;                                // split cache: the peers' rows of one layer and conversation, see pieces()
     const unsigned* mask; const float* sc; const int* picked;   // the last mask, scores and expert ids, for the check
 };
-constexpr int DBR = 132;                                 // rows of Layer::db: at most (MQA); GDP has 32
+constexpr int DBR = 132;                                 // rows of Layer::db: at most (MQA); GDP has 4 GHC (32, 48 and 24 on 3, 2 and 4 cards)
 constexpr int SHARE_N = 16384;                           // rows of context from which sharing the selection over the cards pays for its exchange
 // The attention goes over the context in windows of KWIN positions, each expanded to fp16 in the same place; the sums of a token go on from window to window (k_pf_attn_g<true>). Windows
 // start at fixed positions, so the split of a prompt does not matter. What still grows with the context, per token: index rows in fp16 (256 B) and the peers' index rows (88 B)
@@ -50,7 +50,8 @@ constexpr int KWIN = M5_KWIN;
 static_assert(KWIN % KVPG == 0 && KWIN % 1024 == 0 && KWIN >= 34816);
 constexpr int PF_SCORE_ROWS = 1024;                      // tokens whose index scores are held at once, fewer where they need more than
 constexpr u64 PF_SCORE_BYTES = 256ull << 20;
-constexpr int EX8 = NG == 3 ? 1408 : 2048;                                // bytes of a row of w1's output: the widest card's share in whole tiles of 64
+constexpr int EX8 = NG == 3 ? 1408 : NG == 4 ? 1024 : 2048;                // bytes of a row of w1's output: the widest card's share in whole tiles of 64
+static_assert(EX8 % 64 == 0 && EX8 >= ER[0] && EX8 - 64 < ER[0], "a row of w1's output in whole tiles of 64: the widest card's share, no tile to spare");
 constexpr int PF_WB = 16;                                // warps (16-row tiles) per GEMM block
 struct Engine::Impl::Prefill {
     Impl& e;
@@ -815,7 +816,7 @@ struct Engine::Impl::Prefill {
                 pull(p.cs[l], d, r, s, g, (u64)T * LATR * 4, c[g].eL[l], l);
                 q[g] = d;
             }
-            k_pf_lat<<<grid(T, 8), 256, 0, p.cs[l]>>>(q[0], q[1], NG == 3 ? q[NG - 1] : nullptr, k.L[b].lnw + r * LATR, p.lx + (u64)n.t0 * LATR, p.ss[r] + n.t0, T);
+            k_pf_lat<<<grid(T, 8), 256, 0, p.cs[l]>>>(M5_LAT_ARGS, k.L[b].lnw + r * LATR, p.lx + (u64)n.t0 * LATR, p.ss[r] + n.t0, T);
             ok();
             CU(cudaEventRecord(p.eQ[l], p.cs[l]));
         });

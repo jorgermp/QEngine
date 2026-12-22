@@ -20,7 +20,7 @@ static const char* USAGE =
     "  --kv split|copy|ram  K/V cache of the attention layers: split over the cards by position (default), a copy on every card (NG times the bytes per token), or split with\n"
     "                    the K/V rows in host RAM and their index rows and a row cache on the cards\n"
     "  --kv-cache N      --kv ram: K/V rows per layer that each card keeps (32768)\n"
-    "  --cold N          routed experts per MoE layer in host RAM, the least routed (moe_heat.h); default: none on 3 cards, on 2 cards what VRAM needs (M5_COLD_KEEP_GB)\n"
+    "  --cold N          routed experts per MoE layer in host RAM, the least routed (moe_heat.h); default: none on 3 and 4 cards, on 2 cards what VRAM needs (M5_COLD_KEEP_GB)\n"
     "  --pf-exp int8|bf16   expert inputs in the prefill: rounded to INT8 (default with --gdp int8) or bf16 (default with --gdp bf16)\n"
     "  --pf-gdp int8|bf16   with --gdp int8: GDP inputs in the prefill, rounded to INT8 (default) or bf16\n"
     "  --pf-link 16|32   partial sums on the links of the prefill: int16 with block steps (default with --gdp int8) or fp32\n"
@@ -403,6 +403,9 @@ int main(int argc, char** argv) try {
         else { fputs(USAGE, a == "--help" ? stdout : stderr); return a == "--help" ? 0 : 2; }
     }
     if (ids.empty() && check.empty() && !pfb && taps.empty() && jobs.empty() && tf.empty()) { fputs(USAGE, stderr); return 2; }
+    if constexpr (m5::NG == 4) {   // the two paths of m5_run that count on 3 cards (AGENTS.md "--profile, --fault assume 3"; step_profile.cuh waits for two peers): refused by name on 4 cards, not run wrong
+        if (prof || !fault.empty()) throw std::runtime_error(std::string(prof ? "--profile" : "--fault") + ": assumes the 3-card build (step_profile.cuh counts three cards); not ported to 4 cards");
+    }
     if (!tf.empty()) {   // one conversation, rows of a step as in the server; the context of the longest case
         std::ifstream cs(tf + "/cases.txt");
         for (std::string l; std::getline(cs, l);) { std::istringstream is(l); std::string nm, f; int np; if (is >> nm >> np >> f) cfg.ctx = std::max(cfg.ctx, (int)read_ids(f).size() + 64); }

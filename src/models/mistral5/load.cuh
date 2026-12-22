@@ -98,7 +98,7 @@ void Engine::Impl::load_card(const SafeTensors& st, int r) {
     };
     // Cold experts (Config::cold, moe_heat.h): the routed experts of each MoE layer in the order of moe_heat.h, the least routed last; the gate rows and the bias in the same order,
     // so the router's ids are places in that order. The experts are loaded last: what the other weights leave free decides how many stay in VRAM (cold_hot)
-    const bool heat = cfg.cold > 0 || (cfg.cold < 0 && NG == 2) || cfg.cold == -2;
+    const bool heat = cfg.cold > 0 || (cfg.cold < 0 && NG == 2) || cfg.cold == -2;   // 4 cards as 3: no experts in host memory unless M5_COLD asks
     struct Later { int li, mi; std::string f; bool low; };
     std::vector<Later> later;
     int nmoe = 0;
@@ -184,9 +184,18 @@ void Engine::Impl::load_card(const SafeTensors& st, int r) {
             put(l.gdp, 4 * GQR + 3 * GOR, a + "wo_gate", 1536, H, r * GOR, GOR, 0);
             l.wo = mat(hfmt, 1, H, GOR / 32);
             put(l.wo, 0, a + "wo", H, 1536, 0, H, r * GOR);
-            l.db = mat(BF, 0, 4 * GHC, 96);
+            l.db = mat(BF, 0, DB_ROWS, 96);
+#if M5_NG == 4
+            {                                                 // 6 + 18 rows: the packer's runs start at a multiple of 4 rows (cards.h), so the two tensors go through one run of 24
+                const TensorInfo& td = ck.get(a + "w_decay.weight", "BF16", {24, H}), & tb = ck.get(a + "w_beta.weight", "BF16", {72, H});
+                std::vector<char> db((size_t)DB_ROWS * H * 2);
+                db_concat(db.data(), (const char*)td.data, (const char*)tb.data, r);
+                put_at(l.db, 0, db.data(), nullptr, H, 0, DB_ROWS, 0);
+            }
+#else
             put(l.db, 0, a + "w_decay", 24, H, r * GHC, GHC, 0);
             put(l.db, GHC, a + "w_beta", 72, H, r * 3 * GHC, 3 * GHC, 0);
+#endif
             std::vector<float> cw;
             auto conv = [&](const char* n, int R, int r0, int rows) {
                 const uint16_t* t = (const uint16_t*)ck.get(a + n, "BF16", {R, 4}).data;

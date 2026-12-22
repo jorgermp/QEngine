@@ -42,9 +42,10 @@ API void* qe_create(const char* model_dir, const char* devices, int max_t, const
         Config& c = h->cfg;
         if (model_dir && *model_dir) c.model = model_dir;
         std::string dev = devices ? devices : "";
-        if (!dev.empty() && dev != (NG == 3 ? "0,1,2" : "0,1"))   // (the 2-card build: libqmistral5.so of build_mistral5_2)
+        if (!dev.empty() && dev != (NG == 3 ? "0,1,2" : NG == 4 ? "0,1,2,3" : "0,1"))   // (the 2-card build: libqmistral5.so of build_mistral5_2; the 4-card build: build_mistral5_4)
             throw std::runtime_error(NG == 3 ? "mistral5: this build runs on exactly three cards, --devices 0,1,2; choose and order them with CUDA_VISIBLE_DEVICES (2 cards: build_mistral5_2)"
-                                             : "mistral5: this build runs on exactly two cards, --devices 0,1; choose and order them with CUDA_VISIBLE_DEVICES (3 cards: build_mistral5)");
+                                 : NG == 4 ? "mistral5: this build runs on exactly four cards, --devices 0,1,2,3; choose and order them with CUDA_VISIBLE_DEVICES (2 cards: build_mistral5_2, 3 cards: build_mistral5)"
+                                           : "mistral5: this build runs on exactly two cards, --devices 0,1; choose and order them with CUDA_VISIBLE_DEVICES (3 cards: build_mistral5)");
         if (const char* t = getenv("M5_COLD"); t && *t) c.cold = atoi(t);   // routed experts per MoE layer in host RAM (the least routed); unset: 3 cards none, 2 cards what VRAM needs
         const char* g = getenv("M5_GDP");                  // int8 (default, the fast mode) or bf16 (the original mode): how the projections of the recurrent layers are stored
         if (g && *g) {
@@ -56,6 +57,10 @@ API void* qe_create(const char* model_dir, const char* devices, int max_t, const
             if (strcmp(v, "copy") && strcmp(v, "split") && strcmp(v, "ram")) throw std::runtime_error("mistral5: M5_KV must be split, copy or ram");
             c.kv_split = strcmp(v, "copy") != 0, c.kv_ram = !strcmp(v, "ram");
         }
+        if constexpr (NG == 4) {                           // not ported to 4 cards (refused by name): a copy of the K/V cache and K/V rows in host memory; the 3-card build has both
+            if (!c.kv_split) throw std::runtime_error("mistral5: M5_KV=copy (a copy of the K/V cache on every card) needs the 3-card build, build_mistral5; 4 cards split the positions (M5_KV=split)");
+            if (c.kv_ram) throw std::runtime_error("mistral5: M5_KV=ram (K/V rows in host memory) needs the 3-card build, build_mistral5; 4 cards split the positions (M5_KV=split)");
+        }
         if (const char* t = getenv("M5_KV_RAM_TOKENS"); t && *t) {   // M5_KV=ram: the pool of all conversations together, in positions (4M, 500K) or host memory (20G); default: what host RAM and VRAM give
             char* e = nullptr;
             const double x = strtod(t, &e);
@@ -66,6 +71,8 @@ API void* qe_create(const char* model_dir, const char* devices, int max_t, const
         if (const char* t = getenv("M5_KV_CACHE_ROWS"); t && *t) c.kv_cache = std::max(256, atoi(t));   // M5_KV=ram: K/V rows per layer that each card keeps (32768)
         if (const char* t = getenv("M5_KV_SPLIT"); t && *t && !kv_split_arg(t, c.kv_uneven, c.kv_blocks))   // M5_KV=ram, 3 cards: equal, the cards' shares of the positions (4,1,4), or auto (default): uneven where one card has little VRAM
             throw std::runtime_error("mistral5: M5_KV_SPLIT must be auto, equal or the shares of the cards (4,1,4)");
+        if constexpr (NG == 4) if (c.kv_uneven == 1) throw std::runtime_error("mistral5: M5_KV_SPLIT with shares (an uneven split of the positions) needs the 3-card build, build_mistral5; 4 cards split the positions equally (M5_KV_SPLIT=equal)");
+        if constexpr (NG == 4) if (c.cold >= 0 || c.cold == -2) throw std::runtime_error("mistral5: M5_COLD (routed experts in host RAM) is not ported to 4 cards: every card holds a quarter of the experts in VRAM (build_mistral5_4)");   // as above, before the checkpoint
         if (const char* t = getenv("M5_TEST_NAN")) h->nan_at = atoi(t);     // test only, see Handle
         if (const char* t = getenv("M5_TEST_DEAD")) h->dead_at = atoi(t);   // test only, see Handle
         if (const char* t = getenv("M5_TEST_UNPIN_S"); t && *t) h->unpin_s = atof(t);   // test only: seconds idle before the host rows go back (M5_KV=ram; 30)
@@ -74,6 +81,7 @@ API void* qe_create(const char* model_dir, const char* devices, int max_t, const
         c.pool = pages && *pages ? atoi(pages) : -1;
         c.mtp = 5, c.seqs = n && *n ? std::min(std::max(atoi(n), 1), MAXR) : MAXR, c.rows = c.seqs > 1 ? MAXR : 8;
         c.lookup = 1;
+        { std::string why; if (!model_preflight(c.model, why, c.mtp != 0)) throw std::runtime_error("mistral5: " + why); }   // the checkpoint through the shared loader, before CUDA (load_pre.h): a missing or wrong model is a model error, not a CUDA one
         if (const char* t = getenv("M5_LOOKUP"); t && *t) c.lookup = atoi(t) != 0;   // lookup drafts beside the MTP drafts: copies of what followed an earlier match in the conversation (1, on: file edits +42 % at c=8; 0: off)
         if (const char* t = getenv("M5_LK_MIN"); t && *t) c.lk_min = std::max(4, atoi(t));   // lookup drafts: shortest match that drafts, if the MTP layer agrees (6)
         if (const char* t = getenv("M5_LK_LO"); t && *t) c.lk_lo = std::clamp(atoi(t), 1, 7);   // lookup drafts: drafts of such a match (4)

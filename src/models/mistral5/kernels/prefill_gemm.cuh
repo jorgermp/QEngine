@@ -140,6 +140,8 @@ template <> struct PfW<F4C> {
 
 #if M5_NG == 3                                           // the cards' sums of squares of a row (PfG::ts), in card order
 #define M5_TSUM(p, i) (p.ts[0][i] + p.ts[1][i] + p.ts[2][i])
+#elif M5_NG == 4
+#define M5_TSUM(p, i) (p.ts[0][i] + p.ts[1][i] + p.ts[2][i] + p.ts[3][i])
 #else
 #define M5_TSUM(p, i) (p.ts[0][i] + p.ts[1][i])
 #endif

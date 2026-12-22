@@ -59,6 +59,8 @@ __global__ void k_pf_own(const __grid_constant__ PfOwnP p) {   // a block per ro
         for (int i = 0; i < 8; i++) {
 #if M5_NG == 3
             const float u = (a[0][i] + a[1][i]) + a[2][i];
+#elif M5_NG == 4
+            const float u = ((a[0][i] + a[1][i]) + a[2][i]) + a[3][i];
 #else
             const float u = a[0][i] + a[1][i];
 #endif
@@ -108,8 +110,19 @@ __global__ void k_pf_own(const __grid_constant__ PfOwnP p) {   // a block per ro
         for (int i = 0; i < 8; i++) p.r[a].x[n * H + xperm(c0 + i)] = f2b(v[a][i]);
     }
 }
+// the call's first arguments (prefill.cuh): 4 cards: the four partials; 2 and 3 cards: as before
+#if M5_NG == 4
+#define M5_LAT_ARGS q[0], q[1], q[2], q[3]
+#else
+#define M5_LAT_ARGS q[0], q[1], NG == 3 ? q[NG - 1] : nullptr
+#endif
+#if M5_NG == 4
+// Latent sum by column owner: 192 of 768 columns of every row, and their share of the row's sum of squares: the four cards' partials, in card order
+__global__ void k_pf_lat(const float* a, const float* b, const float* c, const float* d, const bf16* nw, bf16* x, float* ss, int T) {
+#else
 // Latent sum by column owner: 256 of 768 columns of every row (2 cards: 384, c unused), and their share of the row's sum of squares
 __global__ void k_pf_lat(const float* a, const float* b, const float* c, const bf16* nw, bf16* x, float* ss, int T) {
+#endif
     const size_t n = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5);
     const int lane = threadIdx.x & 31;
     if (n >= (size_t)T) return;
@@ -119,6 +132,8 @@ __global__ void k_pf_lat(const float* a, const float* b, const float* c, const b
         const int k = lane * (LATR_C / 32) + i;
 #if M5_NG == 3
         const float s = (a[n * LATR_C + k] + b[n * LATR_C + k]) + c[n * LATR_C + k];
+#elif M5_NG == 4
+        const float s = ((a[n * LATR_C + k] + b[n * LATR_C + k]) + c[n * LATR_C + k]) + d[n * LATR_C + k];
 #else
         const float s = a[n * LATR_C + k] + b[n * LATR_C + k];
 #endif

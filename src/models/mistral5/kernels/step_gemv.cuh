@@ -87,7 +87,8 @@ struct BfRow {
 // before the current arithmetic) and writes for every row an upper bound of its exact logit (without the common norm factor):
 // screened sum + bound * |x| (Cauchy-Schwarz). It also keeps the row with the largest bound.
 constexpr int HT4 = 4 * H / 2 + 24 * 8 + 32;             // bytes of a tile
-constexpr int HROWS = NG == 3 ? 87384 : 131072;                             // stride of the bounds: the most rows of a card
+constexpr int HROWS = NG == 3 ? 87384 : NG == 4 ? 65536 : 131072;           // stride of the bounds: the most rows of a card
+static_assert(HROWS >= VR[0], "the bounds of a card's rows of the head fit their stride");
 struct Screen {
     GemvP p; float* ub;
     static constexpr int B = 3;
