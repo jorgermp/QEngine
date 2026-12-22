@@ -342,6 +342,8 @@ DI unsigned warm_rows(const bf16* x, int xr, int nr) {
 template <int G, int B, int UU> struct BfGR {
     GemvP p; unsigned* rc = nullptr;                  // rc: a counter per 128 rows, one per warp
     static constexpr int RU = 8, rpu = UU * 32 / G;
+    static constexpr int ADDS = 128 / rpu;            // adds to a counter of rc per unit: warps per 128 rows (16 for BfGR<8, 1, 2> and <4, 3, 1>, 8 for <2, 3, 1> of 4 cards)
+    static_assert(128 % rpu == 0, "a warp's rows lie in one piece of 128 rows of rc");
     DI void run(int blk, int unit, u64*) const {
         const int lane = threadIdx.x & 31, pos = lane & (G - 1), rg = lane / G, n0 = unit * RU, n1 = min(n0 + RU, p.nr);
         const int r0 = (blk * (blockDim.x >> 5) + (threadIdx.x >> 5)) * rpu + rg;
@@ -993,6 +995,7 @@ template <int FMT, int K, int NW, int UN, int POOL = UN * NW * (2 * (K * 32 + 16
 template <int POOL> struct UpW {
     GemvP p; unsigned* rc; int nblk;
     static constexpr int RU = MAXR;
+    static constexpr int ADDS = 128 / 8;              // adds to a counter of rc per unit: a warp adds once per 8 weight rows
     DI void run(int blk, int, u64*) const {
         struct Pool { uint4 x[MAXR][4][8]; float rs[MAXR]; };
         static_assert(sizeof(Pool) <= POOL);

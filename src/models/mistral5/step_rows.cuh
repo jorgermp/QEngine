@@ -251,7 +251,7 @@ void Engine::Impl::rows_block(Card& c, int b, int cap) {
         // latent up waits for the latents behind the first jobs: its blocks come late, so that they do not hold the places of w2
         const int b1 = n1, b2 = b1 + ne2, b3 = b2 + nl * R, b4 = b3 + n2, b5 = b4 + nu * uu, b6 = b5 + nar;
         launch<384, 1>(c, "H4 sh1>sh2|e2>lat>up>ar|pf", T, jobs(sj, n1 / units<S1>(R), dep(ee, nullptr, 0, cE), ne2, dep(lat, cE, ne2, cL), nl, dep(sh, nullptr, 0, cF), n2,
-                  dep(ul, cL, nl * R, cF), nu, ArR{affn, R, rF, affn.np * R + 16 * uu}, nar, dep(pf(nw), cF, n2 + nu * uu, nullptr), np), l.s1.bytes() + l.s2.bytes() + l.up.bytes() + (k.mqa ? 0 : be2), b5,
+                  dep(ul, cL, nl * R, cF), nu, ArR{affn, R, rF, affn.np * R + U2::ADDS * uu}, nar, dep(pf(nw), cF, n2 + nu * uu, nullptr), np), l.s1.bytes() + l.s2.bytes() + l.up.bytes() + (k.mqa ? 0 : be2), b5,
                {{"sh1", 0, n1}, {"e2", b1, ne2}, {"lat_ar", b2, nl * R}, {"sh2", b3, n2}, {"up", b4, nu * uu}, {"ar", b5, nar}, {"pf", b6, np}});
         };
         if (many) moe(std::integral_constant<int, 2>{});
