@@ -44,7 +44,7 @@ static const char* USAGE =
     "                --lk-min N (6) --lk-lo N (4): a match of N tokens drafts that many if the MTP layer agrees; --lk-hi N (12) --lk-lmax N (7): a match this long drafts at once\n"
     "  --mtp-basis weights|full|FILE   the draft head: on 512 directions derived from the weights (default), the full one, or directions from a file (m5_draft.py basis); --draft-log FILE: depth, right or wrong, probability of every draft\n"
     "  --temp T --top-p P --top-k K --min-p P --seed S   sampling, with --mtp and --ids or --jobs (default: greedy); --check-sample N: the sampler against the rule on the host, N draws a case (test only)\n"
-    "  --check-mtp N   N tokens with drafts against plain steps: text, state, stops, NaN (test only)\n"
+    "  --check-mtp N   N tokens with drafts against plain steps: text, state, stops, NaN (needs --mtp K; test only)\n"
     "  --mtp-dump NP,N,DEPTH[,pf] FILE   drafter passes over the text of --ids, for m5_draft.py check (test only, step_mtp_check.cuh)\n"
     "  --check-rows N  steps with 2 .. N rows against one row at a time, bit by bit (test only, step_rows_check.cuh)\n"
     "  --batch       the prompts of --ids (equal lengths) alone one after the other, then together: speed and whether the texts are equal\n"

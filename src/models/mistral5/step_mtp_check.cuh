@@ -45,6 +45,7 @@ bool Engine::check_mtp(const std::vector<int>& ids, int N) {
     MCHECK(N >= 48, "--check-mtp: at least 48 tokens");
     RowsCheck c{*this, *m};
     Impl& e = *m;
+    MCHECK(e.cfg.mtp, "--check-mtp needs --mtp N");
     const int np = (int)ids.size();
     auto cache = [&](int n) {                                // hash of the MTP layer's K/V and index keys after n positions, all cards
         u64 h = 1;
