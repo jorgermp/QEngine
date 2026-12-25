@@ -134,6 +134,7 @@ constexpr int X_INST[3][X_KINDS] = {{1, 1, 2, 1, 1, 2, 1}, {2, 2, 4, 2, 2, 4, 2}
 struct Card {
     int dev = 0, sms = 82, rank = 0;
     int kv0 = 0, nkv = KV_HEADS;                             // K/V heads it holds for the global layers and computes in a gathered step
+    int g0 = 0, gn = 0;                                      // K/V heads whose gates it computes (Impl::gates): card 1 of three both, card 1 of four head 0, card 2 head 1
     bool whole = true;                                       // all weights: it can take ranges of a prompt. Else only its rows of the matrices
     bool rings() const { return whole || nkv; }               // it has window rings
     int R = 0;                                               // rows its buffers hold
@@ -278,7 +279,7 @@ struct Engine::Impl {
     void open_links();
     void choose_parts();
     void read_pace();
-    // three cards: card 1 has no K/V head and computes the attention's gates for the others, which need them last (if it has all weights)
+    // three cards: card 1 has no K/V head and computes the attention's gates for the others, which need them last (if it has all weights). Four: cards 1 and 2, a head each (Card::g0, gn)
     // Decided once per step, never by layer: in host memory a step without gates leaves their words as the one before
     bool gates = false;
     int rows_cols = ROWS_COLS;                               // one card: steps of up to so many rows cut the INT8 rows behind gate_up by columns over all SMs (kernels/step_rows.cuh); 0: never. GLIMMER_ROWS
@@ -337,7 +338,7 @@ struct Engine::Impl {
     void product(Card& c, const Mat& m, const Act& x, int epi, void* y, int ldy, float* amax_out);
     void note_product(const Card& c, const Mat& m, const Act& x, int epi, const void* y, int ldy, const float* amax_out);
     Fronts front;
-    Card& key_card(int h) { return cards[ng == 1 ? 0 : ng == 3 ? 2 * h : h]; }   // that of K/V head h
+    Card& key_card(int h) { return cards[h * (ng - 1)]; }   // that of K/V head h
     int front_parts() const { return MAX_PARTS + (int)((size_t)cfg.max_rows * FFN * sizeof(bf16) / PART_B); }   // room for parts behind a front: into the FFN's rows, which nobody needs during an attention
     void open_fronts();
     bool more_copies();

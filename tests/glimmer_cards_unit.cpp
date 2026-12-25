@@ -13,16 +13,16 @@ static void res(const std::string& what, bool ok, const std::string& more = "") 
 static std::string str(const V& v) { std::string s; for (int x : v) s += (s.empty() ? "" : ",") + std::to_string(x); return s; }
 
 struct Machine { std::vector<double> free; std::vector<int> sms, arch; };   // GB; 82 SMs and arch 86 where nothing is said
-static Cards on(const Machine& m, const V& asked) {
+static Cards on(const Machine& m, const V& asked, int most = 3) {
     std::vector<Gpu> g;
     for (int d : asked) {
         const bool here = d >= 0 && d < (int)m.free.size();
         g.push_back({d, here && m.free[d] > 0, here && d < (int)m.arch.size() ? m.arch[d] : 86, here && d < (int)m.sms.size() ? m.sms[d] : 82, here ? m.free[d] * 1e9 : 0.});
     }
-    return choose_cards(g, (int)m.free.size(), 16);
+    return choose_cards(g, (int)m.free.size(), 16, most);
 }
-static void want(const char* what, const Machine& m, const V& asked, const V& use, size_t lines) {
-    const Cards c = on(m, asked);
+static void want(const char* what, const Machine& m, const V& asked, const V& use, size_t lines, int most = 3) {
+    const Cards c = on(m, asked, most);
     std::string log;
     for (const auto& l : c.log) log += " | " + l;
     res(std::string(what) + ": " + str(use), c.use == use && c.log.size() == lines, "got " + str(c.use) + log);
@@ -53,6 +53,15 @@ int main() {
     want("a small card beside a large one (28 of 82 SMs)", {{F, 11.6}, {82, 28}}, {0, 1}, {0}, 1);
     want("a card of an older generation", {{F, F}, {}, {86, 75}}, {0, 1}, {0}, 1);
     want("three cards, all nearly full: one, whose start says what is missing", {{2., 2., 2.}}, {0, 1, 2}, {0}, 2);
+    want("four cards, GLIMMER_CARDS=4", {{F, F, F, F}}, {0, 1, 2, 3}, {0, 1, 2, 3}, 0, 4);
+    want("GLIMMER_CARDS=4 with three cards", {{F, F, F}}, {0, 1, 2}, {0, 1, 2}, 0, 4);
+    want("five cards, GLIMMER_CARDS=4", {{F, F, F, F, F}}, {0, 1, 2, 3, 4}, {0, 1, 2, 3}, 1, 4);
+    want("four cards, 15 GB free on the first and the last one: they go to the middle", {{15., F, F, 15.}}, {0, 1, 2, 3}, {2, 3, 0, 1}, 0, 4);
+    {   // who has the K/V heads
+        bool ok = true;
+        for (int ng = 2; ng <= NG_MAX; ng++) { int n = 0; for (int r = 0; r < ng; r++) n += holds_kv(ng, r); ok &= n == 2 && holds_kv(ng, 0) && holds_kv(ng, ng - 1); }
+        res("two cards of any number hold the K/V heads: the first and the last one", ok);
+    }
     {   // no choice may shorten the longest conversation, and all of them name cards that exist, once
         int bad = 0;
         unsigned x = 1;
@@ -62,12 +71,13 @@ int main() {
             V asked;
             for (int i = 0, n = 1 + rnd(5); i < n; i++) m.free.push_back(rnd(5) ? rnd(250) / 10. : 0.), m.sms.push_back(rnd(4) ? 82 : 28 + rnd(100)), m.arch.push_back(rnd(9) ? 86 : 75);
             for (int i = 0, n = 1 + rnd(6); i < n; i++) asked.push_back(rnd(8) - 1);
-            const Cards c = on(m, asked);
+            const int most = 3 + rnd(2);
+            const Cards c = on(m, asked, most);
             const int ng = (int)c.use.size();
             double one = 0, all = 1e18;
             bool any = false;
             for (int d : asked) if (d >= 0 && d < (int)m.free.size() && m.free[d] > 0 && m.arch[d] >= 86) any = true, one = std::max(one, positions(1, 0, m.free[d] * 1e9, 16));
-            bool ok = ng >= 1 && ng <= 3;
+            bool ok = ng >= 1 && ng <= most;
             for (int r = 0; r < ng && any; r++) {
                 ok &= c.use[r] >= 0 && c.use[r] < (int)m.free.size() && m.free[c.use[r]] > 0 && std::count(c.use.begin(), c.use.end(), c.use[r]) == 1 && std::count(asked.begin(), asked.end(), c.use[r]);
                 all = std::min(all, positions(ng, r, m.free[c.use[r]] * 1e9, 16));
@@ -75,7 +85,7 @@ int main() {
             if (any) ok &= std::min(all, FULL_CONTEXT) >= std::min(one, FULL_CONTEXT);
             bad += !ok;
         }
-        res("20,000 random machines: cards that exist, each once, at most three, no shorter context than on the best one", !bad, std::to_string(bad) + " wrong");
+        res("20,000 random machines: cards that exist, each once, no more than allowed, no shorter context than on the best one", !bad, std::to_string(bad) + " wrong");
     }
     {   // the start on several fails
         Cards c = on({{F, D, F}}, {0, 1, 2});
