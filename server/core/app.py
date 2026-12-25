@@ -12,6 +12,7 @@ from fastapi import FastAPI
 import uvicorn
 
 from core import routes_anthropic, routes_openai
+from core.api_key import log_value, require_api_key
 from core.args import parse_args, replica_layout
 from core.generator import Generator
 from core.runtime import ROOT, hard_exit, version_info
@@ -25,6 +26,7 @@ DISK_FLUSH_S = env_float("QE_DISK_FLUSH_S", 600.0)  # Flash-Next --disk-cache: h
 
 def build_app(gen: Generator, args):
     app = FastAPI()
+    require_api_key(app, os.environ.get("QE_API_KEY", ""))
     model_name = args.served_name
     gen.steer = gen.engine.steer_info()  # activation steering vectors loaded by the engine (server/steering.py)
 
@@ -110,7 +112,7 @@ def start_log(args):
     import sys
     path = logtee.default_path(args.served_name or "qengine") if lf == "auto" else os.path.expanduser(lf)
     version, build = version_info(args.engine_lib or env_str("QE_LIB"))
-    env = " ".join(f"{k}={v}" for k, v in sorted(os.environ.items())
+    env = " ".join(f"{k}={log_value(k, v)}" for k, v in sorted(os.environ.items())
                    if k.startswith(("QE_", "FLASH_", "CUDA_VISIBLE", "CUDA_MODULE")))
     header = (f"==== qengine server start: QEngine {version}, pid {os.getpid()}, build {build} ({os.path.realpath(ROOT)}), log {path}\n"
               f"argv: {' '.join(sys.argv)}\nenv: {env}")

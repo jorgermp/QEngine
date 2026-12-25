@@ -531,7 +531,9 @@ class StopMatch:
 def build_app(s):
     from fastapi import FastAPI, Request
     from fastapi.responses import JSONResponse, StreamingResponse
+    from core.api_key import require_api_key
     app = FastAPI()
+    require_api_key(app, os.environ.get("QE_API_KEY", ""))
     name = s.a.served_name
 
     @app.get("/health")

@@ -58,6 +58,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
 
+from core.api_key import require_api_key
 from qe_env import env_float, env_int, env_str, ready_line
 
 ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "..")  # the repository / install root (<server>/.., as before the move)
@@ -577,6 +578,7 @@ class Router:
     def spawn_one(self, i):
         env = dict(getattr(self.args, "env0", None) or os.environ)  # (as started: parse_args set its own variables)
         env.pop("QE_DEVICES", None)
+        env.pop("QE_API_KEY", None)  # the router asks for it; its own requests to the workers (loopback, sockets) have none
         env.update(CUDA_VISIBLE_DEVICES=self.cards[i], QE_REPLICAS="0", QE_REPLICA_ID=str(i),  # (a TP2 worker: "0,2")
                    QE_RUNSH_DEVICES="given", QE_REPLICA_PARENT=str(os.getpid()))
         env.pop("FLASH_NGRAM_FD", None)
@@ -1311,6 +1313,7 @@ def build_router_app(rt: Router):
         task.cancel()
 
     app = FastAPI(lifespan=lifespan)
+    require_api_key(app, os.environ.get("QE_API_KEY", ""))
 
     @app.get("/health")
     async def health():
