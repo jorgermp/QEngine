@@ -462,7 +462,9 @@ without such strings in their content are tokenized exactly as before.
   mode and the CUDA-graph memory per card.
 
 **Monitoring.** Live dashboard and Prometheus metrics on `http://127.0.0.1:9393/` (`--metrics-port`), terminal
-monitor `server/qetop.py`. Both show the running version and build in the header (e.g. `QEngine 1.3.6 (build abc1234)`).
+monitor `server/qetop.py`. Prefill speed: `rate(qengine_prefill_rows_total) / rate(qengine_prefill_busy_seconds_total)` is what the engine
+reads per busy second, `rate(qengine_prefill_tokens_total) / rate(qengine_prefill_seconds_total)` what a request sees; `qengine_ttft_seconds` and
+`qengine_prefill_duration_seconds` are histograms. Both show the running version and build in the header (e.g. `QEngine 1.3.6 (build abc1234)`).
 
 ### Both models: context and the KV archive
 

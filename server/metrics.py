@@ -15,8 +15,34 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 COUNTERS = ("requests", "errors", "prompt_tokens", "cached_tokens", "prefill_tokens", "prefill_s",
-            "gen_tokens", "decode_s", "steps", "seq_steps", "images", "image_tokens", "energy_j",
-            "uptime_s")
+            "prefill_busy_s", "prefill_rows", "gen_tokens", "decode_s", "steps", "seq_steps", "images",
+            "image_tokens", "energy_j", "uptime_s")
+
+# TTFT / prefill duration histogram bounds (Prometheus le=; +Inf implicit)
+HIST_BUCKETS = (0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0)
+
+
+class _Histogram:
+    """minimal Prometheus histogram: cumulative count per bucket (le = upper bound), sum, count."""
+
+    def __init__(self, buckets=HIST_BUCKETS):
+        self.buckets = tuple(buckets)
+        self.counts = [0] * len(self.buckets)
+        self.sum = 0.0
+        self.count = 0
+
+    def observe(self, v):
+        v = max(float(v), 0.0)
+        for i, b in enumerate(self.buckets):  # ascending bounds: v <= b holds for every bound above v -> cumulative
+            if v <= b:
+                self.counts[i] += 1
+        self.sum += v
+        self.count += 1
+
+    def reset(self):
+        self.counts = [0] * len(self.buckets)
+        self.sum = 0.0
+        self.count = 0
 
 
 class Metrics:
@@ -46,6 +72,8 @@ class Metrics:
             self.first_start = self.t0
         self.decode_ev = collections.deque()  # (t, tokens) of decode steps, last 60 s
         self.hist = collections.deque(maxlen=600)  # 1 s buckets, last 10 min
+        self.hist_ttft = _Histogram()  # t_q -> t_d (session scope: reset clears it, the stats JSON does not hold it)
+        self.hist_pfd = _Histogram()  # t_p -> t_d
         self.cur = self._bucket(int(self.t0))
         self.jobs = {}  # id -> live info (queued / prefill / decode)
         self.last_done = collections.deque(maxlen=12)
@@ -84,6 +112,10 @@ class Metrics:
             if not j:
                 return
             dt = max(now - j["t_p"], 1e-6)
+            self.hist_pfd.observe(dt)  # prefill duration t_p -> t_d
+            tq = j.get("t_q")
+            if tq is not None:
+                self.hist_ttft.observe(max(now - tq, 1e-6))  # TTFT t_q -> t_d (queue + prefill)
             comp = max(len(job.ids) - job.reused, 0)
             j.update(state="decode", t_d=now, cached=job.reused, slot=job.slot, src=job.src or
                      ("live" if job.reused else ""), prefill_tok=comp, prefill_tps=comp / dt, prefill_s=dt)
@@ -102,6 +134,13 @@ class Metrics:
             for b in list(self.hist) + [self.cur]:
                 if t0 <= b["t"] <= t1:
                     b["pre"] += comp / n
+
+    def prefill_busy(self, tc, rows):
+        """one scheduler prefill call: its wall seconds (tc, the engine busy with prefill) and the rows it
+        computed go to the busy counters — the engine-throughput PP pair (rate(prefill_rows)/rate(prefill_busy_s))."""
+        with self.lock:
+            self.session["prefill_busy_s"] += max(tc, 0.0)
+            self.session["prefill_rows"] += max(int(rows), 0)
 
     def step(self, jobs, counts, dt):
         """One decode step of the given jobs (counts: tokens each got)."""
@@ -158,6 +197,8 @@ class Metrics:
             self.last_done.clear()
             self.step_ms.clear()
             self.srec = dict.fromkeys(self.srec, 0)
+            self.hist_ttft.reset()  # session scope: the dashboard reset clears them
+            self.hist_pfd.reset()
             for j in self.jobs.values():  # running requests count from now on
                 j["gen"] = 0
                 j["ev"].clear()
@@ -296,11 +337,26 @@ class Metrics:
         m("prompt_tokens_total", se["prompt_tokens"], "prompt tokens since start", "counter")
         m("cached_tokens_total", se["cached_tokens"], "prompt tokens served from the cache", "counter")
         m("prefill_tokens_total", se["prefill_tokens"], "prompt tokens computed", "counter")
+        m("prefill_seconds_total", se["prefill_s"],  # the PP denominator: per-request wall seconds
+          "per-request prefill wall seconds (prefill start to first token ready)", "counter")
+        m("prefill_busy_seconds_total", se["prefill_busy_s"],  # engine-throughput PP pair
+          "engine busy seconds in scheduler prefill calls", "counter")
+        m("prefill_rows_total", se["prefill_rows"], "prompt rows computed by scheduler prefill calls", "counter")
         m("requests_total", se["requests"], "requests since start", "counter")
         m("energy_joules_total", round(se["energy_j"], 1), "GPU energy since start", "counter")
         m("decode_tokens_per_second", round(s["rate"]["tok_s_10"], 2), "decode rate (10 s)")
         m("active_sequences", sum(1 for j in s["jobs"] if j["state"] != "queued"), "sequences running")
         m("queued_requests", sum(1 for j in s["jobs"] if j["state"] == "queued"), "requests waiting")
+        with self.lock:  # the TTFT / prefill duration histograms, consistent under the lock
+            for name, h, help_ in (("ttft_seconds", self.hist_ttft, "time from request queued to first token (queue + prefill)"),
+                                   ("prefill_duration_seconds", self.hist_pfd,
+                                    "per-request prefill wall seconds (prefill start to first token ready)")):
+                out.append(f"# HELP qengine_{name} {help_}\n# TYPE qengine_{name} histogram")
+                for b, c in zip(h.buckets, h.counts):
+                    out.append(f'qengine_{name}_bucket{{le="{b}"}} {c}')
+                out.append(f'qengine_{name}_bucket{{le="+Inf"}} {h.count}')
+                out.append(f"qengine_{name}_sum {h.sum}")
+                out.append(f"qengine_{name}_count {h.count}")
         if en:
             m("kv_pool_tokens", en["pool_tokens"], "KV pool capacity (tokens)")
             m("kv_used_tokens", sum(x["pos"] for x in en["slots"]), "tokens held in the KV pool")

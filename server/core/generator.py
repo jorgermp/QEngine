@@ -555,6 +555,43 @@ class Generator:
         except Exception as ex:
             print(f"[stats] re-prefill counters: {ex!r}", flush=True)
 
+    def pf_rows_before(self, jobs):
+        """the prefill rows each prompt had computed when a prefill call began — what the previous chunk's
+        pf_progress recorded in the job's metrics entry (0 on a prompt's first chunk). Plain dict reads under metrics.lock:
+        the positions pf_progress reads are reused, no extra engine call; never raises."""
+        m = self.metrics
+        out = {}
+        try:
+            with m.lock:
+                for j in jobs:
+                    x = m.jobs.get(id(j))
+                    out[id(j)] = x.get("prefill_tok", 0) if x else 0
+        except Exception as ex:
+            print(f"[stats] prefill rows snapshot: {ex!r}", flush=True)
+        return out
+
+    def pf_busy_account(self, jobs, finished, tc, prev):
+        """engine-throughput PP accounting of one scheduler prefill call: its wall seconds (tc) and the rows
+        it computed go to the busy counters (Metrics.prefill_busy, under metrics.lock). Rows = the prefill_pos deltas pf_progress
+        recorded per slot (after − before; before = the previous chunk's reading, prev): a finished prompt counts its whole
+        remainder (len(ids) − pf0, the rows this prompt computes — the cached ones belong to no call); never negative. Like
+        count_refills: never raises into the scheduler."""
+        m = self.metrics
+        try:
+            rows = 0
+            with m.lock:
+                for j in jobs:
+                    before = prev.get(id(j), 0)
+                    if any(j is k for k in finished):
+                        total = len(j.ids) - getattr(j, "pf0", 0)
+                    else:
+                        x = m.jobs.get(id(j))
+                        total = x.get("prefill_tok", before) if x else before
+                    rows += max(total - before, 0)
+            m.prefill_busy(tc, rows)
+        except Exception as ex:
+            print(f"[stats] prefill busy counters: {ex!r}", flush=True)
+
     def call_limit(self, kind, slots=()):
         """[dsv4-rel8-hang] the hang deadline of the next engine call (None: QE_HANG_S). An engine whose calls can prefill
         a whole prompt or re-prefill a conversation (DSV4) says how many tokens the call may prefill; the others: None."""
@@ -1988,9 +2025,12 @@ class Generator:
                             if done:
                                 finished = [cur]
                         adm.account(prefills, budget)  # (a no-op unless batch_order set a long prompt's share)
-                        self.pf_progress(order if ready is not None else [cur], prefills)  # /api/stats: rows done so far
+                        pslots = order if ready is not None else [cur]  # the prompts this call prefilled
+                        pprev = self.pf_rows_before(pslots)  # rows each had before the call (no engine read)
+                        self.pf_progress(pslots, prefills)  # /api/stats: rows done so far
                         tc = time.time() - tc
-                        rd_tok, rd_s = self.rows_read(order if ready is not None else [cur], finished), tc
+                        self.pf_busy_account(pslots, finished, tc, pprev)  # engine-busy prefill counters
+                        rd_tok, rd_s = self.rows_read(pslots, finished), tc
                         if adm.qa and share > 0:  # queue-aware split (busy, chunked)
                             qa.add(0, tc)
                             decode_until = time.time() + qa.window(tc, adm, [j for j in prefills if j not in finished],
